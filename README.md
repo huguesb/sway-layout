@@ -74,12 +74,34 @@ sway-layout dump > ~/.config/sway/layouts/startup.json
 ```
 
 Windows that `sway-layout` started keep their command from the config. For others it
-is the command line of the process that owns the window, so what was started by hand
-from a shell inside a terminal is not captured.
+is the command line of the process that owns the window. What happens in a shell inside
+a terminal takes the hook below.
 
 The config has no way to express some things, which are left out: container sizes,
 and, with a warning, floating and scratchpad windows. An application with several
 windows is listed once, where its first window is.
+
+
+Restoring shells
+----------------
+
+With this in `~/.config/fish/conf.d/`, `dump` also captures the directory, the Python
+venv and the running command of each `fish` that runs in `alacritty`:
+
+```
+set -g sway_layout_commands my-ssh-wrapper
+sway-layout hook fish | source
+```
+
+Such a terminal is dumped as `alacritty -e fish -C 'session-restore DIR VENV COMMAND'`,
+where `session-restore` is a function of the hook. It ends at a normal prompt once the
+command exits.
+
+Only commands that are still running count, and only if safe to run again: `btop`,
+`htop`, `ssh`, `mosh`, and those named in `sway_layout_commands`. They are run again
+with the same arguments. Any other is not recorded at all, nor is one combined with
+others (`;`, `|`, `&`...) or using variables. Only the terminal's own shell is followed,
+not shells or multiplexers started from it.
 
 
 Builds

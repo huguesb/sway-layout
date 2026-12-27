@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // scratchpadWorkspace is where sway keeps scratchpad windows
@@ -125,7 +126,7 @@ func (d *dumper) window(node SwayNode) interface{} {
 		return nil
 	}
 	cmd := d.command(node.PID)
-	if cmd == "" {
+	if cmd == "" || !utf8.ValidString(cmd) { // JSON has to be UTF-8
 		d.warn("skipping %q (pid %d): cannot tell which command started it", node.Name, node.PID)
 		return nil
 	}
@@ -147,6 +148,14 @@ func windowCommand(pid int) string {
 	if pid == 0 {
 		return ""
 	}
+	// A shell that hook.fish follows says more than any command line
+	if state, ok := findShellState(pid); ok {
+		home, _ := os.UserHomeDir()
+		if cmd := terminalCommand(readCmdline(pid), state, home); cmd != "" {
+			return cmd
+		}
+	}
+
 	// Prefer the command as written in the config. Only for the direct child of
 	// the wrapper: anything further down, such as an app started from a shell in
 	// a terminal, has a command of its own.
@@ -166,14 +175,19 @@ func windowCommand(pid int) string {
 }
 
 func shellQuote(s string) string {
+	if isPlainWord(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// isPlainWord tells whether both sh and fish take s as it is, without quotes
+func isPlainWord(s string) bool {
 	safe := func(r rune) bool {
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
 			strings.ContainsRune("-_./:=@%+,", r)
 	}
-	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) == -1 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) == -1
 }
 
 func writeConfig(w io.Writer, config Config) error {

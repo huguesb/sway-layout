@@ -30,6 +30,7 @@
 // Modes:
 //   sway-layout [--force] <config.json>  - Load layout from config
 //   sway-layout dump                     - Print the current layout as a config
+//   sway-layout hook fish                - Print the shell hook that dump relies on
 //   sway-layout version                  - Print the version and commit
 //   sway-layout spawn <ws> <path> cmd... - Spawn wrapper (used internally)
 //
@@ -177,6 +178,12 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	case "hook":
+		if err := runHook(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	case "version", "--version":
 		printVersion(os.Stdout)
 		return
@@ -194,7 +201,7 @@ func main() {
 	}
 
 	if configPath == "" {
-		fmt.Fprintf(os.Stderr, "Usage: %s [--force] <config.json> | dump | version\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "Usage: %s [--force] <config.json> | dump | hook fish | version\n", os.Args[0])
 		os.Exit(1)
 	}
 
