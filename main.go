@@ -39,7 +39,8 @@ package main
 
 import (
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -91,7 +92,64 @@ type WindowEvent struct {
 
 // Config is the JSON configuration structure
 type Config struct {
-	Workspaces map[string]interface{} `json:"workspaces"`
+	Workspaces Workspaces `json:"workspaces"`
+}
+
+// Workspaces is a JSON object, from workspace name to layout, that keeps the
+// order of the file
+type Workspaces []Workspace
+
+type Workspace struct {
+	Name   string
+	Layout interface{}
+}
+
+func (w *Workspaces) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	*w = nil
+	start, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	switch start.Kind() {
+	case 'n':
+		return nil
+	case '{':
+	default:
+		return fmt.Errorf("expected an object, got %v", start)
+	}
+	for dec.PeekKind() != '}' {
+		var ws Workspace
+		if err := json.UnmarshalDecode(dec, &ws.Name); err != nil {
+			return err
+		}
+		if err := json.UnmarshalDecode(dec, &ws.Layout); err != nil {
+			return err
+		}
+		*w = append(*w, ws)
+	}
+	_, err = dec.ReadToken()
+	return err
+}
+
+func (w Workspaces) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	for _, ws := range w {
+		if err := enc.WriteToken(jsontext.String(ws.Name)); err != nil {
+			return err
+		}
+		if err := json.MarshalEncode(enc, ws.Layout); err != nil {
+			return err
+		}
+	}
+	return enc.WriteToken(jsontext.EndObject)
+}
+
+// unmarshalIPC decodes a message from sway, whose window titles are up to the
+// applications, and not always valid UTF-8
+func unmarshalIPC(data []byte, v any) error {
+	return json.Unmarshal(data, v, jsontext.AllowInvalidUTF8(true))
 }
 
 func main() {
@@ -222,14 +280,14 @@ func runLayout(configPath string, force bool) {
 	workspaceTrees := make(map[string]*LayoutNode)
 	var allApps []AppInfo
 
-	for wsName, wsDef := range config.Workspaces {
-		tree, err := buildLayoutTree(wsDef, "")
+	for _, ws := range config.Workspaces {
+		tree, err := buildLayoutTree(ws.Layout, "")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error in workspace %q: %v\n", wsName, err)
+			fmt.Fprintf(os.Stderr, "Error in workspace %q: %v\n", ws.Name, err)
 			os.Exit(1)
 		}
-		workspaceTrees[wsName] = tree
-		collectApps(tree, wsName, &allApps)
+		workspaceTrees[ws.Name] = tree
+		collectApps(tree, ws.Name, &allApps)
 	}
 
 	// Now connect to sway
@@ -240,9 +298,9 @@ func runLayout(configPath string, force bool) {
 	if !force {
 		occupiedWorkspaces := getWorkspacesWithWindows()
 		var conflicts []string
-		for wsName := range workspaceTrees {
-			if occupiedWorkspaces[wsName] {
-				conflicts = append(conflicts, wsName)
+		for _, ws := range config.Workspaces {
+			if occupiedWorkspaces[ws.Name] {
+				conflicts = append(conflicts, ws.Name)
 			}
 		}
 		if len(conflicts) > 0 {
@@ -265,37 +323,83 @@ func runLayout(configPath string, force bool) {
 	go subscribeToEvents(events, stopListener, listenerReady)
 	<-listenerReady
 
-	expected := launchApps(allApps)
-	placedByWs := collectWindows(events, expected)
+	exits := make(chan AppInfo, len(allApps))
+	launched := launchApps(allApps, exits)
+	placedByWs := collectWindows(events, exits, launched)
 	close(stopListener)
 
 	// Arrange each workspace
 	fmt.Println("\nArranging layouts...")
-	for ws, tree := range workspaceTrees {
-		if windows, ok := placedByWs[ws]; ok {
-			arrangeWorkspace(ws, tree, windows)
+	for _, ws := range config.Workspaces {
+		if windows, ok := placedByWs[ws.Name]; ok {
+			arrangeWorkspace(ws.Name, workspaceTrees[ws.Name], windows)
 		}
 	}
 
-	// Return to first workspace (preserve order from config)
-	for wsName := range config.Workspaces {
-		fmt.Printf("\nReturning to workspace %s\n", wsName)
-		swaymsg(fmt.Sprintf("workspace %s", wsName))
-		break
-	}
+	// Return to the first workspace of the config
+	first := config.Workspaces[0].Name
+	fmt.Printf("\nReturning to workspace %s\n", first)
+	swaymsg(fmt.Sprintf("workspace %s", first))
 
 	fmt.Println("\nLayout complete.")
 }
 
-func collectWindows(events <-chan WindowEvent, expected int) map[string]map[string][]int {
-	fmt.Printf("\nWaiting for %d windows...\n", expected)
+const (
+	// How long without a new window before the layout counts as complete
+	quietTimeout = 3 * time.Second
+	// How long to wait for apps that run but have not opened a window
+	missingTimeout = 30 * time.Second
+)
 
-	placedByWs := make(map[string]map[string][]int)
-	placedCount := 0
-	quietDeadline := time.Now().Add(30 * time.Second)
-	quietTimeout := 3 * time.Second
+// windowTracker decides when all windows are there. An app can open any number of
+// them, so what matters is which apps have one, not how many there are.
+type windowTracker struct {
+	missing    map[AppInfo]bool // launched, still running, no window yet
+	placed     map[string]map[string][]int
+	quietSince time.Time
+	deadline   time.Time
+}
 
-	for {
+func newWindowTracker(launched []AppInfo, now time.Time) *windowTracker {
+	t := &windowTracker{
+		missing:    make(map[AppInfo]bool),
+		placed:     make(map[string]map[string][]int),
+		quietSince: now,
+		deadline:   now.Add(missingTimeout),
+	}
+	for _, app := range launched {
+		t.missing[app] = true
+	}
+	return t
+}
+
+func (t *windowTracker) place(ws, path string, conID int) {
+	if t.placed[ws] == nil {
+		t.placed[ws] = make(map[string][]int)
+	}
+	t.placed[ws][path] = append(t.placed[ws][path], conID)
+	for app := range t.missing {
+		if app.Workspace == ws && app.Path == path {
+			delete(t.missing, app)
+		}
+	}
+}
+
+func (t *windowTracker) done(now time.Time) bool {
+	if now.Sub(t.quietSince) < quietTimeout {
+		return false
+	}
+	return len(t.missing) == 0 || !now.Before(t.deadline)
+}
+
+func collectWindows(events <-chan WindowEvent, exits <-chan AppInfo, launched []AppInfo) map[string]map[string][]int {
+	fmt.Printf("\nWaiting for the windows of %d apps...\n", len(launched))
+
+	t := newWindowTracker(launched, time.Now())
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+
+	for !t.done(time.Now()) {
 		select {
 		case event := <-events:
 			if event.Change == "new" && event.Container.ID != 0 && event.Container.PID != 0 {
@@ -307,36 +411,32 @@ func collectWindows(events <-chan WindowEvent, expected int) map[string]map[stri
 
 				ws, path := findSpawnMetadata(event.Container.PID)
 				if ws != "" && path != "" {
-					if placedByWs[ws] == nil {
-						placedByWs[ws] = make(map[string][]int)
-					}
-					placedByWs[ws][path] = append(placedByWs[ws][path], conID)
-					placedCount++
-					fmt.Printf("    Tracked: workspace=%s, path=%s (window %d at this path)\n", ws, path, len(placedByWs[ws][path]))
+					t.place(ws, path, conID)
+					fmt.Printf("    Tracked: workspace=%s, path=%s (window %d at this path)\n", ws, path, len(t.placed[ws][path]))
 				} else {
 					fmt.Printf("    No placement metadata found (external window?)\n")
 					// Show external windows back (not ours to manage)
 					swaymsg(fmt.Sprintf("[con_id=%d] scratchpad show", conID))
 				}
-				quietDeadline = time.Now().Add(quietTimeout)
+				t.quietSince = time.Now()
 			}
 
-		case <-time.After(500 * time.Millisecond):
-			// Check completion conditions
-		}
+		case app := <-exits:
+			// No window will come from it, e.g. it failed, or handed over to an
+			// instance that was already running
+			if t.missing[app] {
+				fmt.Printf("  Exited without a window: %s (ws=%s, path=%s)\n", app.Cmd, app.Workspace, app.Path)
+				delete(t.missing, app)
+			}
 
-		if placedCount >= expected {
-			fmt.Printf("\nAll %d windows placed\n", expected)
-			break
-		}
-
-		if time.Now().After(quietDeadline) {
-			fmt.Printf("\nQuiet timeout reached (%d/%d windows placed)\n", placedCount, expected)
-			break
+		case <-tick.C:
 		}
 	}
 
-	return placedByWs
+	for app := range t.missing {
+		fmt.Printf("  Gave up waiting for: %s (ws=%s, path=%s)\n", app.Cmd, app.Workspace, app.Path)
+	}
+	return t.placed
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -430,14 +530,16 @@ func collectApps(node *LayoutNode, workspace string, apps *[]AppInfo) {
 	}
 }
 
-func launchApps(apps []AppInfo) int {
+// launchApps starts all apps, returns those that did start, and reports each one
+// that exits on the exits channel, which needs room for all of them
+func launchApps(apps []AppInfo, exits chan<- AppInfo) []AppInfo {
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Cannot find own executable: %v\n", err)
-		return 0
+		return nil
 	}
 
-	count := 0
+	var launched []AppInfo
 	for _, app := range apps {
 		fmt.Printf("  Launching: %s (ws=%s, path=%s)\n", app.Cmd, app.Workspace, app.Path)
 
@@ -450,10 +552,14 @@ func launchApps(apps []AppInfo) int {
 		} else {
 			fmt.Printf("    pid: %v\n", cmd.Process.Pid)
 		}
-		count++
+		launched = append(launched, app)
+		go func(app AppInfo) {
+			cmd.Wait()
+			exits <- app
+		}(app)
 	}
 
-	return count
+	return launched
 }
 
 func subscribeToEvents(events chan<- WindowEvent, stop <-chan struct{}, ready chan<- struct{}) {
@@ -508,7 +614,7 @@ func subscribeToEvents(events chan<- WindowEvent, stop <-chan struct{}, ready ch
 		}
 
 		var event WindowEvent
-		if err := json.Unmarshal(resp, &event); err == nil {
+		if err := unmarshalIPC(resp, &event); err == nil {
 			events <- event
 		}
 	}
@@ -609,7 +715,7 @@ func getWorkspacesWithWindows() map[string]bool {
 	}
 
 	var tree map[string]interface{}
-	if err := json.Unmarshal([]byte(treeOutput), &tree); err != nil {
+	if err := unmarshalIPC([]byte(treeOutput), &tree); err != nil {
 		return result
 	}
 
@@ -715,7 +821,7 @@ func (s *SwayIPC) Command(cmd string) (bool, string) {
 		Success bool   `json:"success"`
 		Error   string `json:"error"`
 	}
-	if err := json.Unmarshal(resp, &results); err != nil {
+	if err := unmarshalIPC(resp, &results); err != nil {
 		return false, string(resp)
 	}
 

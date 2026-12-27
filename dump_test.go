@@ -5,7 +5,7 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os/exec"
 	"reflect"
@@ -78,9 +78,9 @@ func TestDump(t *testing.T) {
 			if err := json.Unmarshal(buf.Bytes(), &loaded); err != nil {
 				t.Fatal(err)
 			}
-			for name, ws := range loaded.Workspaces {
-				if _, err := buildLayoutTree(ws, ""); err != nil {
-					t.Errorf("workspace %s: %v", name, err)
+			for _, ws := range loaded.Workspaces {
+				if _, err := buildLayoutTree(ws.Layout, ""); err != nil {
+					t.Errorf("workspace %s: %v", ws.Name, err)
 				}
 			}
 		})

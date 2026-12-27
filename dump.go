@@ -4,8 +4,8 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
@@ -45,7 +45,7 @@ func runDump() error {
 		return err
 	}
 	var root SwayNode
-	if err := json.Unmarshal([]byte(data), &root); err != nil {
+	if err := unmarshalIPC([]byte(data), &root); err != nil {
 		return fmt.Errorf("parsing sway tree: %w", err)
 	}
 
@@ -60,7 +60,7 @@ func runDump() error {
 
 func (d *dumper) dump(root SwayNode) Config {
 	d.seen = make(map[int]bool)
-	config := Config{Workspaces: make(map[string]interface{})}
+	var config Config
 	for _, output := range root.Nodes {
 		for _, ws := range output.Nodes {
 			if ws.Type != "workspace" {
@@ -71,14 +71,15 @@ func (d *dumper) dump(root SwayNode) Config {
 				continue
 			}
 			d.skipFloating(ws, "floating on workspace "+ws.Name)
-			switch node := d.container(ws).(type) {
-			case nil:
-			case string:
-				// the root of a workspace has to be a container
-				config.Workspaces[ws.Name] = map[string]interface{}{configLayout(ws.Layout): []interface{}{node}}
-			default:
-				config.Workspaces[ws.Name] = node
+			node := d.container(ws)
+			if node == nil {
+				continue
 			}
+			if cmd, ok := node.(string); ok {
+				// the root of a workspace has to be a container
+				node = map[string]interface{}{configLayout(ws.Layout): []interface{}{cmd}}
+			}
+			config.Workspaces = append(config.Workspaces, Workspace{ws.Name, node})
 		}
 	}
 	return config
@@ -176,13 +177,9 @@ func shellQuote(s string) string {
 }
 
 func writeConfig(w io.Writer, config Config) error {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(config); err != nil {
+	if err := json.MarshalWrite(w, config, jsontext.WithIndent("  ")); err != nil {
 		return err
 	}
-	_, err := w.Write(buf.Bytes())
+	_, err := fmt.Fprintln(w)
 	return err
 }

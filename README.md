@@ -57,7 +57,8 @@ applications, or applications spwaning multiple windows.
 
 After spawning applications, `sway-layout` waits for a quiet period with no new
 windows, and at least one window per spawned application, before it starts
-actually re-arranging windows.
+actually re-arranging windows. It does not wait for applications that exit, and
+gives up after 30 seconds on those that run without opening a window.
 
 For the smoothest UX, new windows are immediately moved to the scratchpad until
 all windows are ready to be re-arranged.
