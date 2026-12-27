@@ -29,9 +29,11 @@
 //
 // Modes:
 //   sway-layout [--force] <config.json>  - Load layout from config
+//   sway-layout dump                     - Print the current layout as a config
+//   sway-layout version                  - Print the version and commit
 //   sway-layout spawn <ws> <path> cmd... - Spawn wrapper (used internally)
 //
-// Build: go build -o sway-layout .
+// Build: go build -o sway-layout . (or ./build.sh, for a reproducible build)
 
 package main
 
@@ -39,6 +41,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -109,6 +112,18 @@ func main() {
 		return
 	}
 
+	switch os.Args[1] {
+	case "dump":
+		if err := runDump(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error dumping layout: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	case "version", "--version":
+		printVersion(os.Stdout)
+		return
+	}
+
 	// Parse flags for layout mode
 	force := false
 	configPath := ""
@@ -121,7 +136,7 @@ func main() {
 	}
 
 	if configPath == "" {
-		fmt.Fprintf(os.Stderr, "Usage: %s [--force] <config.yaml>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "Usage: %s [--force] <config.json> | dump | version\n", os.Args[0])
 		os.Exit(1)
 	}
 
@@ -478,7 +493,7 @@ func subscribeToEvents(events chan<- WindowEvent, stop <-chan struct{}, ready ch
 	// Read events in a loop
 	header := make([]byte, 14)
 	for {
-		if _, err := conn.Read(header); err != nil {
+		if _, err := io.ReadFull(conn, header); err != nil {
 			return
 		}
 
@@ -488,7 +503,7 @@ func subscribeToEvents(events chan<- WindowEvent, stop <-chan struct{}, ready ch
 		}
 
 		resp := make([]byte, respLen)
-		if _, err := conn.Read(resp); err != nil {
+		if _, err := io.ReadFull(conn, resp); err != nil {
 			return
 		}
 
@@ -671,7 +686,7 @@ func (s *SwayIPC) send(msgType uint32, payload []byte) ([]byte, error) {
 
 	// Read response header
 	header := make([]byte, 14)
-	if _, err := s.conn.Read(header); err != nil {
+	if _, err := io.ReadFull(s.conn, header); err != nil {
 		return nil, err
 	}
 
@@ -681,7 +696,7 @@ func (s *SwayIPC) send(msgType uint32, payload []byte) ([]byte, error) {
 	// Read response payload
 	resp := make([]byte, respLen)
 	if respLen > 0 {
-		if _, err := s.conn.Read(resp); err != nil {
+		if _, err := io.ReadFull(s.conn, resp); err != nil {
 			return nil, err
 		}
 	}

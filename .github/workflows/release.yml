@@ -18,14 +18,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Test
+        run: go vet ./... && go test ./...
+
       - name: Build
-        run: go build -o sway-layout -ldflags="-s -w" .
-        env:
-          GOOS: linux
-          GOARCH: amd64
+        run: ./build.sh && sha256sum sway-layout > SHA256SUMS
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: sway-layout
+          files: |
+            sway-layout
+            SHA256SUMS
           generate_release_notes: true

@@ -16,7 +16,7 @@ For instance, the following `~/.config/sway/layouts/startup.json`
 
 ```json
 {
-  "workspaces" {
+  "workspaces": {
     "1": {"tabbed": ["alacritty -e btop", "alacritty"]},
     "2": {"tabbed": ["firefox"]},
     "3": {"splitv": ["alacritty", "alacritty"]}
@@ -62,3 +62,38 @@ actually re-arranging windows.
 For the smoothest UX, new windows are immediately moved to the scratchpad until
 all windows are ready to be re-arranged.
 
+
+Adopting the current layout
+---------------------------
+
+`sway-layout dump` prints the layout of the running session as a config:
+
+```
+sway-layout dump > ~/.config/sway/layouts/startup.json
+```
+
+Windows that `sway-layout` started keep their command from the config. For others it
+is the command line of the process that owns the window, so what was started by hand
+from a shell inside a terminal is not captured.
+
+The config has no way to express some things, which are left out: container sizes,
+and, with a warning, floating and scratchpad windows. An application with several
+windows is listed once, where its first window is.
+
+
+Builds
+------
+
+`sway-layout version` prints the version and commit of a build. For builds older than
+that command, `go version -m sway-layout` shows the commit as `vcs.revision`.
+
+Releases are built by `./build.sh`, which is reproducible. To check one, in a clone
+that has its tag:
+
+```
+./build.sh v0.2.0
+```
+
+should print the hash in the `SHA256SUMS` of that release. The version comes from git
+tags, so a commit that is not tagged can differ between clones with different tags.
+Releases up to v0.1.0 predate this and cannot be reproduced that way.
