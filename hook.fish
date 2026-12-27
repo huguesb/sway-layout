@@ -9,12 +9,20 @@
 
 # Put a shell back in a directory and venv, and run a command. Startup commands
 # (fish -C) do not trigger fish_preexec, so it has to record the state itself.
+# A command that fails, such as ssh without a network, is put back on the command
+# line, and stays recorded, until it succeeds or something else runs.
 function session-restore --argument-names dir venv cmd
     test -n "$dir"; and cd $dir
     test -f "$venv/bin/activate.fish"; and source $venv/bin/activate.fish
     if test -n "$cmd"
         functions -q __sway_layout_save; and __sway_layout_save $cmd
+        set -g fish_greeting # it would come after the output of the command
+        history append -- $cmd 2>/dev/null
+        echo (set_color --dim)"Restoring: $cmd"(set_color normal)
+        # Set beforehand: Ctrl-C ends this function along with the command
+        set -g __sway_layout_pending $cmd
         eval $cmd
+        and set -e __sway_layout_pending
     end
 end
 
@@ -36,11 +44,20 @@ function __sway_layout_save --argument-names cmd
 end
 
 function __sway_layout_preexec --on-event fish_preexec
+    test "$argv[1]" = "$__sway_layout_pending"; or set -e __sway_layout_pending
     __sway_layout_save $argv[1]
 end
 
+function __sway_layout_postexec --on-event fish_postexec
+    test $status -eq 0; and set -e __sway_layout_pending
+end
+
 function __sway_layout_prompt --on-event fish_prompt
-    __sway_layout_save ''
+    __sway_layout_save "$__sway_layout_pending"
+    if set -q __sway_layout_pending
+        echo (set_color yellow)"This command failed. Press Enter to run it again."(set_color normal)
+        commandline -r -- $__sway_layout_pending 2>/dev/null
+    end
 end
 
 function __sway_layout_exit --on-event fish_exit

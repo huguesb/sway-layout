@@ -95,7 +95,8 @@ sway-layout hook fish | source
 
 Such a terminal is dumped as `alacritty -e fish -C 'session-restore DIR VENV COMMAND'`,
 where `session-restore` is a function of the hook. It ends at a normal prompt once the
-command exits.
+command exits. If the command fails, for instance without a network, it is put back on
+the command line, ready to run again, and `dump` keeps it, until it succeeds or something else runs.
 
 Only commands that are still running count, and only if safe to run again: `btop`,
 `htop`, `ssh`, `mosh`, and those named in `sway_layout_commands`. They are run again

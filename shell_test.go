@@ -92,6 +92,23 @@ func TestFishHook(t *testing.T) {
 	}
 }
 
+func TestRestoreFailure(t *testing.T) {
+	state := `; cat $__sway_layout_state/$fish_pid`
+	fail := "function wrap; false; end; session-restore / '' 'wrap x' >/dev/null"
+	for _, tc := range []struct{ script, want string }{
+		{fail + "; emit fish_prompt >/dev/null", "wrap x"},
+		{fail + "; emit fish_preexec 'wrap x'; false; emit fish_postexec 'wrap x'; emit fish_prompt >/dev/null", "wrap x"},
+		{fail + "; emit fish_preexec 'wrap x'; true; emit fish_postexec 'wrap x'; emit fish_prompt", ""},
+		{fail + "; emit fish_preexec ls; false; emit fish_postexec ls; emit fish_prompt", ""},
+		{"function wrap; true; end; session-restore / '' 'wrap x' >/dev/null; emit fish_prompt", ""},
+	} {
+		out := fish(t, t.TempDir(), tc.script+state)
+		if got, ok := parseShellState(out); !ok || got.Command != tc.want {
+			t.Errorf("%s: got %+v, %v", tc.script, got, ok)
+		}
+	}
+}
+
 func TestSessionRestore(t *testing.T) {
 	// a directory and an argument that need all of the quoting, through both shells
 	odd := filepath.Join(t.TempDir(), `it's a \dir\ "$HOME"`)
@@ -111,6 +128,7 @@ func TestSessionRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := fish(t, t.TempDir(), `function wrap; printf '%s\n' "$PWD" "$VIRTUAL_ENV" $argv; cat $__sway_layout_state/$fish_pid; end; `+string(script))
+	_, out, _ = strings.Cut(out, "\n") // Restoring: ...
 	want := strings.Join([]string{odd, "activated", "a'b", "c d", ""}, "\n") +
 		strings.Join([]string{odd, "activated", `wrap 'a\'b' "c d"`, "end", ""}, "\x00")
 	if out != want {
